@@ -1,5 +1,4 @@
 #!/usr/bin/env pybricks-micropython
-from pybricks.hubs import EV3Brick
 from pybricks.ev3devices import (Motor, TouchSensor, UltrasonicSensor)
 from pybricks.parameters import Port, Button
 from pybricks.tools import wait, StopWatch
@@ -52,6 +51,7 @@ def print_position(x, y, theta, dtheta):
     ev3.screen.print("X: {:.2f} m".format(x) + "\nY: {:.2f} m".format(y) + "\nTheta: {:.2f} deg".format(theta_deg) + "\ndTheta: {:.2f} deg".format(dtheta_deg))
  
 def compute_x_y_position_change(wL_deg_s, wR_deg_s, dt):
+    global x_cor, y_cor, heading
     r = WHEEL_RADIUS
     L = AXLE_LENGTH
  
@@ -70,9 +70,9 @@ def compute_x_y_position_change(wL_deg_s, wR_deg_s, dt):
     if abs(dtheta) < eps:
         # Straight motion
         s = 0.5 * (v_r + v_l) * dt
-        x_prime = x_cor + s * math.cos(theta)
-        y_prime = y_cor + s * math.sin(theta)
-        theta_prime = theta
+        x_prime = x_cor + s * math.cos(heading)
+        y_prime = y_cor + s * math.sin(heading)
+        theta_prime = heading
         x_cor = x_prime
         y_cor = y_prime
         heading = theta_prime
@@ -80,13 +80,13 @@ def compute_x_y_position_change(wL_deg_s, wR_deg_s, dt):
  
     # General arc motion about ICC
     R = (L / 2.0) * (v_l + v_r) / (v_r - v_l)
-    ICC_x = x_cor - R * math.sin(theta)
-    ICC_y = y_cor + R * math.cos(theta)
+    ICC_x = x_cor - R * math.sin(heading)
+    ICC_y = y_cor + R * math.cos(heading)
  
     x_prime = (math.cos(dtheta) * (x_cor - ICC_x) - math.sin(dtheta) * (y_cor - ICC_y)) + ICC_x
     y_prime = (math.sin(dtheta) * (x_cor - ICC_x) + math.cos(dtheta) * (y_cor - ICC_y)) + ICC_y
  
-    theta_prime = theta + dtheta
+    theta_prime = heading + dtheta
  
     x_cor = x_prime
     y_cor = y_prime
@@ -94,21 +94,10 @@ def compute_x_y_position_change(wL_deg_s, wR_deg_s, dt):
 
 
 def follow_wall():
-    now = clock.time()
-    dt = max((now - last_ms) / 1000.0, 0.001)  # seconds
-    last_ms = now
-    buffer_time += dt
-    # Resets total degrees the motors have turned so far
     motor_left.reset_angle(0)
     motor_right.reset_angle(0)
 
-    # Previous recorded distance from wall
     prev_distance_from_wall = ultrasonic_sensor.distance() / 1000
-
-    rotations_for_10cm = (0.1 / (math.pi * WHEEL_DIAMETER)) * 360
-
-    motor_left.run_time(rotations_for_10cm, 1000, wait=False)
-    motor_right.run_time(rotations_for_10cm, 1000, wait=True)
 
     kp = 400                
     ki = 0.0         
@@ -121,10 +110,22 @@ def follow_wall():
     last_ms = clock.time()
     buffer_time = 0
 
-    accumulated_turn = 0
-
     while True:
-        const curr_distance_from_wall = ultrasonic_sensor.distance() / 1000  #
+        now = clock.time()
+        dt = max((now - last_ms) / 1000.0, 0.001)  # seconds
+        buffer_time += now - last_ms
+        last_ms = now
+
+        curr_distance_from_wall = ultrasonic_sensor.distance() / 1000
+        d_distance_from_wall = curr_distance_from_wall - prev_distance_from_wall
+        prev_distance_from_wall = curr_distance_from_wall
+
+        if buffer_time >= 10_000 and y_cor == goal_y:
+            motor_left.stop()
+            motor_right.stop()
+            ev3.speaker.beep()
+            break
+
         if bump_sensor.pressed():
             motor_left.run_time(-(0.03 / WHEEL_DIAMETER) * RADIAN_CONVERSION, 750, wait=False)
             motor_right.run_time(-(0.03 / WHEEL_DIAMETER) * RADIAN_CONVERSION, 2000)
@@ -143,8 +144,6 @@ def follow_wall():
         correction = kp * error + ki * pid_i + kd * d_err  # deg/s output target
         # -----------------------------------------------------
 
-        correction_deg_from_center = correction * RADIAN_CONVERSION
-
         left_speed = FOLLOW_WALL_SPEED + correction
         right_speed = FOLLOW_WALL_SPEED - correction
 
@@ -152,19 +151,14 @@ def follow_wall():
         left_speed = max(min(left_speed, max_speed), -max_speed)
         right_speed = max(min(right_speed, max_speed), -max_speed)
 
-        compute_x_y_position_change(left_speed, right_speed, dt)
 
         motor_left.run(left_speed)
         motor_right.run(right_speed)
 
         wait(150)
         ev3.screen.clear()
-        
-        if buffer_time >= 10000 and y_cor == goal_y:
-            motor_left.stop()
-            motor_right.stop()
-            ev3.speaker.beep()
-            break
+
+        compute_x_y_position_change(left_speed, right_speed, dt)
 
         if Button.CENTER in ev3.buttons.pressed():
             ev3.speaker.beep()
